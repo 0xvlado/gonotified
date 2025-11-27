@@ -1,0 +1,100 @@
+version: "3.8"
+
+services:
+  # RabbitMQ with management UI
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: gonotified-rabbitmq
+    ports:
+      - "5672:5672" # AMQP port
+      - "15672:15672" # Management UI
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gonotified-network
+
+  # MongoDB
+  mongodb:
+    image: mongo:7
+    container_name: gonotified-mongodb
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: gonotified
+    volumes:
+      - mongodb-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - gonotified-network
+
+  # Go Notification Service
+  service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: gonotified-service
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    environment:
+      # RabbitMQ configuration
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      RABBITMQ_EXCHANGE: notifications.topic
+      RABBITMQ_EXCHANGE_TYPE: topic
+      RABBITMQ_QUEUE: notifications.queue
+      RABBITMQ_ROUTING_KEY: notification.#
+      RABBITMQ_DLX_EXCHANGE: notifications.dlx
+      RABBITMQ_DLX_QUEUE: notifications.dlq
+
+      # MongoDB configuration
+      MONGO_URI: mongodb://mongodb:27017
+      MONGO_DATABASE: gonotified
+      MONGO_COLLECTION: notifications
+
+      # FCM configuration
+      # IMPORTANT: You must provide your own Firebase service account JSON
+      # Option 1: Mount as volume (recommended for dev)
+      # Option 2: Set as base64-encoded env var (see below)
+      GOOGLE_APPLICATION_CREDENTIALS: /app/credentials/firebase-adminsdk.json
+
+      # Logging
+      LOG_LEVEL: info
+    volumes:
+      # Mount your Firebase credentials file here
+      # Replace ./firebase-adminsdk.json with your actual credentials file path
+      - ./firebase-adminsdk.json:/app/credentials/firebase-adminsdk.json:ro
+    restart: unless-stopped
+    networks:
+      - gonotified-network
+
+  # Optional: RabbitMQ message publisher for testing
+  # This is a simple Alpine container you can exec into to publish test messages
+  publisher:
+    image: alpine:3.19
+    container_name: gonotified-publisher
+    depends_on:
+      - rabbitmq
+    command: sleep infinity
+    networks:
+      - gonotified-network
+    volumes:
+      - ./scripts:/scripts:ro
+
+networks:
+  gonotified-network:
+    driver: bridge
+
+volumes:
+  mongodb-data:
